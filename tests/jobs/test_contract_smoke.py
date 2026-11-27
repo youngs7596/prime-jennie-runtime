@@ -22,6 +22,15 @@ from prime_jennie_runtime.jobs.maintenance import (
 from .naver_trend_fixture import INVESTOR_TREND_URL_RE, trend_json, trend_row
 
 _MAIN_URL_RE = r"https://m\.stock\.naver\.com/api/stock/\w+/finance/quarter"
+# PER/PBR 은 2026-11-27 부터 현재가 기준 종목 요약 응답에서 읽는다.
+_INTEGRATION_URL_RE = r"https://m\.stock\.naver\.com/api/stock/\w+/integration"
+_INTEGRATION_JSON = {
+    "itemCode": "005930",
+    "totalInfos": [
+        {"code": "per", "value": "5.41배"},
+        {"code": "pbr", "value": "1.85배"},
+    ],
+}
 _SECTOR_LIST_URL = r"https://m\.stock\.naver\.com/api/stocks/industry\?.*"
 _SECTOR_DETAIL_URL = r"https://m\.stock\.naver\.com/api/stocks/industry/\d+.*"
 _FNGUIDE_URL = r"https://wcomp\.fnguide\.com/CompanyInfo/Snapshot.*"
@@ -147,6 +156,7 @@ class _FakeNewsCrawler:
 def _mock_all(mock, investor_json: dict) -> None:
     """수급 페이지만 갈아 끼우고 나머지 다섯 크롤러는 정상 응답으로 고정."""
     mock.get(url__regex=_MAIN_URL_RE).respond(200, json=_MAIN_JSON)
+    mock.get(url__regex=_INTEGRATION_URL_RE).respond(200, json=_INTEGRATION_JSON)
     # 업종 상세를 목록보다 먼저 걸어야 경로가 안 겹친다. 두 업종 모두 sentinel + 550개라
     # 합산 dict 크기 551 → 최소 500종목 조건을 넘긴다.
     mock.get(url__regex=_SECTOR_DETAIL_URL).respond(200, json=_sector_detail_json(True, 550))

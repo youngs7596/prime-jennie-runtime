@@ -46,7 +46,10 @@ logger = logging.getLogger(__name__)
 # 코호트 비교 시 섞지 말 것.
 # @3 (2026-10-09): 기술 점수 총점 제외, 모멘텀 RSI 만, 가치에서 52주 고점 제외,
 # 원점수 합 70 을 100점 눈금으로 환산. 이 버전 앞뒤도 섞지 말 것.
-SCORER_VERSION = "deterministic-quant-v2-port@3"
+# @4 (2026-11-27): 수식·가중치·문턱은 @3 그대로. 입력인 지난 실적 PER·PBR 이 분기 말
+# 주가 고정값에서 현재 주가 기준 값으로 바뀌었다(수집기 수리). 가치 점수가 달라지므로
+# @3 과 코호트를 가른다.
+SCORER_VERSION = "deterministic-quant-v2-port@4"
 
 
 def _apply_candidate_cap(survivors: list[tuple[str, float]]) -> list[tuple[str, float]]:

@@ -206,10 +206,13 @@ async def collect_quarterly_financials(
     EXCLUDED 가 NULL 이면 기존값 보존하는 COALESCE 패턴 사용.
 
     **주기는 2026-08-22 에 분기(1·4·7·10월 15일)에서 매 거래일 장마감 뒤로 바뀌었다.**
-    이름은 v2 잡 이름을 그대로 물려받은 것이고 하는 일은 네이버 종목 페이지에서
-    PER·PBR·ROE 를 긁는 것뿐이다. PER·PBR 은 현재 주가로 계산되는 값이라 분기마다
-    받으면 그 사이 주가가 오른 만큼 통째로 어긋난다 — 실제로 8-22 점검에서 가치
-    점수(20점, 최대 비중)가 7-15 주가 기준 배수로 매겨지고 있었다.
+    이름은 v2 잡 이름을 그대로 물려받은 것이고 하는 일은 네이버에서 PER·PBR·ROE 를
+    읽는 것뿐이다.
+
+    8-22 에는 "PER·PBR 은 현재 주가로 계산되는 값"이라고 보고 주기만 매일로 바꿨는데,
+    그때 읽던 분기 재무표 칸은 분기 말 주가 기준이라 매일 받아도 같은 값이었다(삼성전자
+    9-10~11-13 내내 14.98·3.88). 2026-11-27 에 PER·PBR 을 현재가 기준 종목 요약 응답에서
+    읽도록 크롤러를 고쳤고, 이제야 매일 받는 의미가 생겼다 (`crawl_naver_fundamentals`).
     """
     codes = await _top_active_stocks(pool, top_n)
     logger.info("collect_quarterly_financials: candidates=%d", len(codes))

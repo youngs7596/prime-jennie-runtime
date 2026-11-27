@@ -1,8 +1,8 @@
 """네이버 fundamentals/ROE/sector 크롤러 스모크 — respx 로 JSON 고정.
 
-2026-09-15 사이트 이전 뒤 모바일 JSON API 를 읽는다. 값 고르는 규칙(추정 분기를
-건너뛴 최신 분기 / ROE 행의 마지막 유효값)은 v2 때와 같아야 하므로 그 부분만
-확인한다. 응답 샘플은 실제 API 의 최소 복제본.
+2026-09-15 사이트 이전 뒤 모바일 JSON API 를 읽는다. ROE 고르는 규칙(추정 분기를
+건너뛴 최신 분기 / ROE 행의 마지막 유효값)은 v2 때와 같아야 하고, PER/PBR 은
+2026-11-27 부터 현재가 기준 종목 요약 값을 쓴다. 응답 샘플은 실제 API 의 최소 복제본.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from prime_jennie_runtime.jobs.crawlers.naver import (
 )
 
 _FINANCE_URL_RE = r"https://m\.stock\.naver\.com/api/stock/\w+/finance/quarter"
+_INTEGRATION_URL_RE = r"https://m\.stock\.naver\.com/api/stock/\w+/integration"
 _INDUSTRY_LIST_URL_RE = r"https://m\.stock\.naver\.com/api/stocks/industry\?.*"
 _INDUSTRY_DETAIL_URL_RE = r"https://m\.stock\.naver\.com/api/stocks/industry/\d+.*"
 
@@ -67,16 +68,68 @@ async def test_crawl_naver_roe_returns_last_valid():
     assert roe == 15.67
 
 
+def _integration_json(**values: str) -> dict:
+    """종목 요약 응답의 최소 복제본 — totalInfos 만."""
+    return {
+        "itemCode": "005930",
+        "totalInfos": [{"code": k, "value": v, "valueDesc": "2026.09."} for k, v in values.items()],
+    }
+
+
+_INTEGRATION_SAMPLE = _integration_json(
+    lastClosePrice="171,300", per="5.41배", eps="31,809원", pbr="1.85배", bps="92,903원"
+)
+
+
 @pytest.mark.asyncio
-async def test_crawl_naver_fundamentals_picks_latest_actual_quarter():
+async def test_crawl_naver_fundamentals_uses_current_price_valuation():
+    """PER/PBR 은 현재가 기준 요약 값, ROE 만 분기 재무표 최근 실적 분기.
+
+    분기 재무표의 PER 15.5 / PBR 1.25 는 분기 말 주가 기준이라 쓰면 안 된다
+    (2026-11-13 발견, 두 달 동안 값이 안 바뀌었다).
+    """
     with respx.mock(assert_all_called=False) as mock:
         mock.get(url__regex=_FINANCE_URL_RE).respond(200, json=_FINANCE_SAMPLE)
+        mock.get(url__regex=_INTEGRATION_URL_RE).respond(200, json=_INTEGRATION_SAMPLE)
         async with httpx.AsyncClient() as client:
             fund = await crawl_naver_fundamentals(client, "005930")
     assert fund is not None
+    assert fund.per == 5.41
+    assert fund.pbr == 1.85
     assert fund.quarter_name == "2024.09"
-    assert fund.per == 15.5
-    assert fund.pbr == 1.25
+    assert fund.roe == 7.5
+
+
+@pytest.mark.asyncio
+async def test_crawl_naver_fundamentals_loss_maker_gets_negative_per():
+    """적자 종목은 PER 이 N/A 로 오는데, 비워 두면 흑자 시절 옛 PER 이 되살아난다.
+
+    EPS 가 음수면 종가 ÷ EPS 로 음수 PER 을 적는다 (점수는 음수를 값 없음으로 본다).
+    """
+    sample = _integration_json(
+        lastClosePrice="11,690", per="N/A", eps="-1,169원", pbr="0.53배", bps="12,456원"
+    )
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(url__regex=_FINANCE_URL_RE).respond(200, json=_FINANCE_SAMPLE)
+        mock.get(url__regex=_INTEGRATION_URL_RE).respond(200, json=sample)
+        async with httpx.AsyncClient() as client:
+            fund = await crawl_naver_fundamentals(client, "034220")
+    assert fund is not None
+    assert fund.per == -10.0
+    assert fund.pbr == 0.53
+
+
+@pytest.mark.asyncio
+async def test_crawl_naver_fundamentals_does_not_fall_back_to_quarter_valuation():
+    """요약 응답이 실패하면 PER/PBR 은 비우고 ROE 만 남긴다 — 분기 말 값으로 메우지 않는다."""
+    with respx.mock(assert_all_called=False) as mock:
+        mock.get(url__regex=_FINANCE_URL_RE).respond(200, json=_FINANCE_SAMPLE)
+        mock.get(url__regex=_INTEGRATION_URL_RE).respond(200, text="<!DOCTYPE html>")
+        async with httpx.AsyncClient() as client:
+            fund = await crawl_naver_fundamentals(client, "005930")
+    assert fund is not None
+    assert fund.per is None
+    assert fund.pbr is None
     assert fund.roe == 7.5
 
 
@@ -84,6 +137,7 @@ async def test_crawl_naver_fundamentals_picks_latest_actual_quarter():
 async def test_crawl_naver_fundamentals_returns_none_on_empty():
     with respx.mock(assert_all_called=False) as mock:
         mock.get(url__regex=_FINANCE_URL_RE).respond(200, json={})
+        mock.get(url__regex=_INTEGRATION_URL_RE).respond(200, json={})
         async with httpx.AsyncClient() as client:
             fund = await crawl_naver_fundamentals(client, "000000")
     assert fund is None
@@ -94,6 +148,7 @@ async def test_crawl_naver_fundamentals_returns_none_on_redirect_body():
     """이전된 옛 주소처럼 본문이 JSON 이 아니면 조용히 성공하지 않고 None 을 준다."""
     with respx.mock(assert_all_called=False) as mock:
         mock.get(url__regex=_FINANCE_URL_RE).respond(200, text="<!DOCTYPE html>")
+        mock.get(url__regex=_INTEGRATION_URL_RE).respond(200, text="<!DOCTYPE html>")
         async with httpx.AsyncClient() as client:
             fund = await crawl_naver_fundamentals(client, "005930")
     assert fund is None

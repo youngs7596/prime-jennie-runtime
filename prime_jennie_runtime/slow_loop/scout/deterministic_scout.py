@@ -87,6 +87,11 @@ def compute_code_hash(code: str) -> str:
 MIN_PRICE: int = int(os.environ.get("SCOUT_MIN_PRICE", "10000"))
 MAX_CANDIDATES: int = int(os.environ.get("SCOUT_MAX_CANDIDATES", "20"))
 SECTOR_PCTILE_MIN_SAMPLES = 5  # 섹터 내 5종목 미만이면 백분위 미산출 (v2 동일)
+# 마지막 일봉이 유니버스 최신 일봉보다 이만큼(달력일) 넘게 뒤처지면 채점에서 뺀다.
+# 상장폐지 종목은 종목 마스터에서 꺼지지 않고 시가총액이 굳은 채 유니버스에 남아,
+# 몇 달 묵은 마지막 일봉으로 매일 채점됐다 (더존비즈온 7-14 이후, 2026-11-30 발견).
+# 연휴를 감안해 7일. 오래 거래정지된 종목도 이 기준에 걸리면 빠진다.
+STALE_PRICE_DAYS: int = int(os.environ.get("SCOUT_STALE_PRICE_DAYS", "7"))
 
 
 @dataclass
@@ -127,6 +132,27 @@ def _percentile_rank(value: float, sorted_values: list[float]) -> float:
     count_less = sum(1 for v in sorted_values if v < value)
     count_equal = sum(1 for v in sorted_values if v == value)
     return (count_less + count_equal / 2) / n * 100
+
+
+def _drop_stale_prices(
+    enriched: dict[str, EnrichedCandidate], max_lag_days: int = STALE_PRICE_DAYS
+) -> tuple[dict[str, EnrichedCandidate], list[str]]:
+    """마지막 일봉이 유니버스 최신 일봉보다 `max_lag_days` 넘게 오래된 종목을 뺀다.
+
+    기준일을 as_of 가 아니라 유니버스 안 최신 일봉으로 잡는다. 일봉은 16:00 에 들어오므로
+    장중 회차의 as_of 와 비교하면 모든 종목이 하루씩 늦어 보이기 때문이다. 일봉이 아예
+    없는 종목은 여기서 건드리지 않는다(현재가 필터가 처리).
+    반환: (남은 후보, 뺀 종목코드 목록).
+    """
+    last = {code: c.daily_prices[-1].price_date for code, c in enriched.items() if c.daily_prices}
+    if not last:
+        return enriched, []
+    ref = max(last.values())
+    stale = sorted(code for code, d in last.items() if (ref - d).days > max_lag_days)
+    if not stale:
+        return enriched, []
+    kept = {code: c for code, c in enriched.items() if code not in stale}
+    return kept, stale
 
 
 def _compute_sector_pctiles(enriched: dict[str, EnrichedCandidate]) -> None:
@@ -434,6 +460,18 @@ async def run_deterministic_scout(
         return DeterministicScoutResult(
             scout_out=_empty_scout_out(),
             result=ScreeningResult(ok=True, candidates=[]),
+        )
+
+    # --- Phase 2.1: 묵은 일봉 종목 제외 ---
+    # 섹터 PER/PBR 백분위보다 먼저 빼야 묵은 배수가 같은 업종 종목 점수에 섞이지 않는다.
+    enriched, stale = _drop_stale_prices(enriched)
+    if stale:
+        logger.warning(
+            "stale price filter: %d 종목 제외 (마지막 일봉이 %d일 넘게 뒤처짐, 상장폐지·"
+            "거래정지 의심 — 종목 마스터 비활성 검토): %s",
+            len(stale),
+            STALE_PRICE_DAYS,
+            ", ".join(stale),
         )
 
     # --- Phase 2.5: 섹터 모멘텀(상류 macro feeder 산출) 주입 ---

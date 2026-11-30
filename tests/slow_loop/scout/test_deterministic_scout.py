@@ -16,6 +16,7 @@ from prime_jennie_runtime.slow_loop.scout.deterministic_scout import (
     _apply_candidate_cap,
     _assign_strategy_tag,
     _compute_sector_pctiles,
+    _drop_stale_prices,
     _effective_per,
     _percentile_rank,
     _to_screening_candidate,
@@ -264,6 +265,69 @@ def _scout_ctx(universe: list[str]) -> ScoutContext:
         sector_momentum={},
         strategy_tags_available=["SECTOR_MOMENTUM"],
     )
+
+
+# ─── 묵은 일봉 제외 (2026-11-30, 상장폐지 종목이 넉 달 넘게 채점된 사고) ───
+
+
+def _dated(code: str, last: date, n: int = 3) -> EnrichedCandidate:
+    """마지막 일봉 날짜가 `last` 인 후보 (가격 값은 상관없음)."""
+    from datetime import timedelta
+
+    prices = [
+        DailyPrice(
+            stock_code=code,
+            price_date=last - timedelta(days=n - 1 - i),
+            open_price=10_000,
+            high_price=10_100,
+            low_price=9_900,
+            close_price=10_000,
+            volume=1_000,
+        )
+        for i in range(n)
+    ]
+    return EnrichedCandidate(master=_master(code), daily_prices=prices)
+
+
+def test_drop_stale_prices_removes_delisted_keeps_fresh():
+    enriched = {
+        "005930": _dated("005930", date(2026, 11, 27)),
+        "000660": _dated("000660", date(2026, 11, 27)),
+        "012510": _dated("012510", date(2026, 7, 14)),  # 상장폐지 — 마지막 시세 7-14
+    }
+    kept, stale = _drop_stale_prices(enriched)
+    assert stale == ["012510"]
+    assert set(kept) == {"005930", "000660"}
+
+
+def test_drop_stale_prices_reference_is_universe_latest_not_as_of():
+    # 장중 회차: 오늘 일봉은 아직 없고 모두 전 거래일이 최신 — 아무것도 빠지면 안 된다
+    enriched = {c: _dated(c, date(2026, 11, 27)) for c in ("005930", "000660", "035420")}
+    kept, stale = _drop_stale_prices(enriched)
+    assert stale == []
+    assert kept is enriched
+
+
+def test_drop_stale_prices_holiday_gap_within_limit_kept():
+    # 연휴로 7일 벌어진 건 남기고, 8일부터 뺀다
+    enriched = {
+        "005930": _dated("005930", date(2026, 10, 9)),
+        "000660": _dated("000660", date(2026, 10, 2)),  # 7일 차
+        "035420": _dated("035420", date(2026, 10, 1)),  # 8일 차
+    }
+    kept, stale = _drop_stale_prices(enriched, max_lag_days=7)
+    assert stale == ["035420"]
+    assert "000660" in kept
+
+
+def test_drop_stale_prices_leaves_no_price_candidates_to_price_filter():
+    enriched = {
+        "005930": _dated("005930", date(2026, 11, 27)),
+        "999999": EnrichedCandidate(master=_master("999999"), daily_prices=[]),
+    }
+    kept, stale = _drop_stale_prices(enriched)
+    assert stale == []
+    assert "999999" in kept
 
 
 @pytest.mark.asyncio
